@@ -1,0 +1,9 @@
+Update: animated npm/VS Code-style loading dots
+
+Changed files:
+- app.js: starts the loading indicator when a build starts, keeps it active while GitHub reports queued/in-progress states, and stops it on completion or failure.
+- styles.css: animates trailing dots after the current Terminal status.
+
+The dots are a visual indicator only; status text continues to come from the existing build flow. Workflow .github/workflows/build_apk.yml is unchanged.
+
+For the full project, copy your own root .env into the extracted folder. Credentials are intentionally not included in this archive.

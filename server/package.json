@@ -1,0 +1,15 @@
+{
+  "name": "android-studio-webui-build-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Secure server-side bridge from AndroidStudioWebUI to GitHub Actions APK builds",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^2.0.2"
+  }
+}
