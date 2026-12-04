@@ -1184,13 +1184,31 @@ include(":app")` },
   $('#openActionsPage').addEventListener('click', () => window.open(ACTIONS_URL, '_blank', 'noopener'));
   $('#closeBottomWindow').addEventListener('click', () => { bottomPanel.classList.remove('open'); $('#bottomResizer').style.display = 'none'; });
 
+  function isLocalPageHost() {
+    return ['localhost', '127.0.0.1', '::1'].includes(String(location.hostname || '').toLowerCase());
+  }
+  function buildBridgeConnectionMessage(cause) {
+    if (location.protocol === 'file:') {
+      return 'The website was opened directly as a file. Start the Node.js bridge from the project server folder with npm start, then open http://localhost:8787. Keep .env in the local project root; do not commit it to GitHub.';
+    }
+    if (!isLocalPageHost() && !configuredApiBase) {
+      return `The page is hosted at ${location.origin}, but its build API defaults to ${API_BASE}. On a published website, localhost refers to the visitor's own computer, not your GitHub repository. Configure a reachable HTTPS Node.js backend in the <meta name="build-api-base"> setting, or run the workspace locally and open http://localhost:8787. Do not upload .env to GitHub.`;
+    }
+    return `Cannot reach the build bridge at ${API_BASE}. In PowerShell, open the project folder, run cd server and npm start, then open http://localhost:8787. If the bridge is running, check that port 8787 is listening and that the page origin is allowed by WEB_ORIGIN. The local root .env is read by the Node server; it does not belong in the GitHub repository. Original error: ${cause?.message || 'network request failed'}.`;
+  }
   async function buildApi(path, options = {}) {
-    const response = await fetch(`${API_BASE}${path}`, options);
+    let response;
+    try {
+      response = await fetch(`${API_BASE}${path}`, options);
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      throw new Error(buildBridgeConnectionMessage(error));
+    }
     const type = response.headers.get('content-type') || '';
     const data = type.includes('application/json') ? await response.json() : await response.text();
     if (!response.ok) {
       if (response.status === 405) {
-        throw new Error(`Build API returned HTTP 405 at ${response.url}. Start the local bridge with 'cd server' then 'npm start', and open http://localhost:8787.`);
+        throw new Error(`Build API returned HTTP 405 at ${response.url}. This usually means the page was opened on a static server rather than the Node bridge. Start the bridge with cd server then npm start, and open http://localhost:8787.`);
       }
       throw new Error((data && data.error) || `Build API request failed (HTTP ${response.status}).`);
     }
@@ -1436,25 +1454,47 @@ include(":app")` },
     pollInFlight = false;
     terminalLog = '';
     try { localStorage.removeItem(TERMINAL_LOG_KEY); localStorage.removeItem(LAST_BUILD_RUN_KEY); } catch (_) {}
-    openBottom('Terminal', '', 'Uploading project ZIP to GitHub · next: unzip workspace → create APK → publish artifact');
-    reportBuildStage('Build requested · packaging edited workspace ZIP…');
+    openBottom('Terminal', '', 'Checking the local build bridge and GitHub server configuration…');
+    reportBuildStage('Checking local build bridge and GitHub server configuration…');
     setRunButtonState(true);
     const uploadStages = ['Packaging edited workspace ZIP', 'Uploading ZIP to GitHub', 'Waiting for GitHub Actions run'];
     let uploadStageIndex = 0;
-    bottomSubtitle.textContent = uploadStages[uploadStageIndex];
-    const uploadStageTimer = setInterval(() => {
-      if (!activeBuildRunId && buildInProgress) {
-        uploadStageIndex = Math.min(uploadStageIndex + 1, uploadStages.length - 1);
-        bottomSubtitle.textContent = uploadStages[uploadStageIndex];
-      }
-    }, 5000);
+    let uploadStageTimer = null;
+    bottomSubtitle.textContent = 'Checking local build bridge and GitHub server configuration…';
     try {
+      // Verify the local bridge and its root .env before creating/uploading a ZIP.
+      const { data: health } = await buildApi('/api/health', {
+        signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined
+      });
+      if (!Array.isArray(health?.servers)) {
+        throw new Error('The build bridge responded, but /api/health did not return its server configuration. Update the project files and restart npm start.');
+      }
+      const configuredServers = health.servers.filter(profile => profile && profile.configured);
+      if (selectedBuildServer === 'auto' && !configuredServers.length) {
+        throw new Error('No GitHub build server is configured in the local root .env. Add GITHUB_REPO_1 and GITHUB_TOKEN_1 (and optionally the Server 2 variables), then restart npm start. Do not add .env to the GitHub repository.');
+      }
+      if (selectedBuildServer !== 'auto') {
+        const selectedProfile = health.servers.find(profile => profile.id === selectedBuildServer);
+        if (!selectedProfile || !selectedProfile.configured) {
+          const number = selectedBuildServer === 'server2' ? '2' : '1';
+          throw new Error(`${selectedProfile?.name || `Server ${number}`} is not configured in the local root .env. Add GITHUB_REPO_${number} and GITHUB_TOKEN_${number}, then restart npm start. Do not add .env to the GitHub repository.`);
+        }
+      }
+      reportBuildStage('Build requested · packaging edited workspace ZIP…');
+      bottomSubtitle.textContent = uploadStages[uploadStageIndex];
+      uploadStageTimer = setInterval(() => {
+        if (!activeBuildRunId && buildInProgress) {
+          uploadStageIndex = Math.min(uploadStageIndex + 1, uploadStages.length - 1);
+          bottomSubtitle.textContent = uploadStages[uploadStageIndex];
+        }
+      }, 5000);
       const zipBlob = createZip([...workspaceEntries.entries()]);
       reportBuildStage(`Workspace ZIP packaged (${formatBytes(zipBlob.size)}) · uploading to GitHub…`);
       const form = new FormData();
       form.append('projectZip', zipBlob, `${(workspaceRoot || 'project').replace(/[^a-zA-Z0-9._-]/g, '_')}.zip`);
       const { data } = await buildApi('/api/build', { method: 'POST', body: form, headers: { 'X-Build-Server': selectedBuildServer || 'auto' } });
-      clearInterval(uploadStageTimer);
+      if (uploadStageTimer) clearInterval(uploadStageTimer);
+      uploadStageTimer = null;
       activeBuildRunId = data.runId;
       reportBuildStage(`ZIP upload completed · GitHub Actions run #${data.runId} started`);
       try { localStorage.setItem(LAST_BUILD_RUN_KEY, String(data.runId)); } catch (_) {}
@@ -1462,7 +1502,7 @@ include(":app")` },
       buildPollTimer = setInterval(() => { void pollBuild(activeBuildRunId); }, 5000);
       await pollBuild(activeBuildRunId);
     } catch (error) {
-      clearInterval(uploadStageTimer);
+      if (uploadStageTimer) clearInterval(uploadStageTimer);
       reportBuildStage(`Build could not start · ${error.message}`);
       buildInProgress = false;
       cancelRequested = false;
