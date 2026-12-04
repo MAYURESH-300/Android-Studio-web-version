@@ -91,3 +91,10 @@ npm start
 The UI now checks `/api/health` before packaging a ZIP. It reports a detailed connection error if the bridge is unreachable, or names the missing `GITHUB_REPO_n` / `GITHUB_TOKEN_n` settings if the local `.env` has no configured server.
 
 If the UI itself is published on GitHub Pages or another remote HTTPS host, `http://localhost:8787` points to each visitor's own computer. Host the Node.js bridge behind a reachable HTTPS API endpoint and set the existing `<meta name="build-api-base" content="https://YOUR-API-HOST">` tag in `index.html` to that endpoint. Configure the backend's `WEB_ORIGIN` to the trusted frontend origin. Do not put tokens in the published frontend or commit `.env`.
+
+
+## Avoid the browser local-device permission prompt on GitHub Pages
+
+When this UI is served from GitHub Pages, it no longer attempts to contact `http://localhost:8787` by default. That avoids triggering the browser's local-device/local-network permission prompt. It also means builds cannot run from the published site until you deploy the Node.js build bridge to a reachable HTTPS host.
+
+After deploying the backend, set the `build-api-base` meta tag in `index.html` to the backend URL, for example `<meta name="build-api-base" content="https://YOUR-API-HOST">`, and configure the backend `WEB_ORIGIN` to the exact published frontend origin. Keep the GitHub token in the backend's environment only; never put `.env` or tokens in the GitHub Pages repository. For local development, run `npm start` in `server` and open `http://localhost:8787`; localhost API access is only enabled automatically for a locally hosted page.

@@ -22,12 +22,13 @@
   try { selectedBuildServer = localStorage.getItem(BUILD_SERVER_KEY) || 'auto'; } catch (_) {}
   if (!['auto', 'server1', 'server2'].includes(selectedBuildServer)) selectedBuildServer = 'auto';
   const ACTIONS_URL = `https://github.com/${BUILD_OWNER}/${BUILD_REPO}/actions/workflows/${BUILD_WORKFLOW}`;
-  // Always send build API calls to the local Node build bridge. If the UI is opened
-  // from Live Server or another static host (for example port 5500), relative
-  // /api/build requests hit that static host and commonly return HTTP 405.
-  // The bridge itself listens on localhost:8787.
+  // Only contact localhost when the UI itself is being used locally. A published
+  // HTTPS page must not silently probe http://localhost:8787: that can trigger the
+  // browser's local-network/device permission prompt and cannot reach the publisher's
+  // machine anyway. Published deployments must configure a reachable HTTPS backend.
   const configuredApiBase = document.querySelector('meta[name="build-api-base"]')?.content?.trim();
-  const API_BASE = (configuredApiBase || 'http://localhost:8787').replace(/\/$/, '');
+  const localPageHost = ['localhost', '127.0.0.1', '::1'].includes(String(location.hostname || '').toLowerCase());
+  const API_BASE = (configuredApiBase || (localPageHost ? 'http://localhost:8787' : '')).replace(/\/$/, '');
   let buildPollTimer = null;
   let lastRunId = null;
   let lastRunSnapshot = '';
@@ -1192,11 +1193,12 @@ include(":app")` },
       return 'The website was opened directly as a file. Start the Node.js bridge from the project server folder with npm start, then open http://localhost:8787. Keep .env in the local project root; do not commit it to GitHub.';
     }
     if (!isLocalPageHost() && !configuredApiBase) {
-      return `The page is hosted at ${location.origin}, but its build API defaults to ${API_BASE}. On a published website, localhost refers to the visitor's own computer, not your GitHub repository. Configure a reachable HTTPS Node.js backend in the <meta name="build-api-base"> setting, or run the workspace locally and open http://localhost:8787. Do not upload .env to GitHub.`;
+      return `No remote build API is configured for ${location.origin}. To avoid the browser's local-device permission prompt, this published page does not contact localhost. Deploy the Node.js build bridge to a reachable HTTPS host, then set <meta name="build-api-base" content="https://YOUR-API-HOST"> in index.html and configure the backend WEB_ORIGIN to ${location.origin}. Until that backend is configured, builds cannot start from the published site. For local builds, run npm start in the server folder and open http://localhost:8787. Keep .env private; do not upload it to GitHub.`;
     }
     return `Cannot reach the build bridge at ${API_BASE}. In PowerShell, open the project folder, run cd server and npm start, then open http://localhost:8787. If the bridge is running, check that port 8787 is listening and that the page origin is allowed by WEB_ORIGIN. The local root .env is read by the Node server; it does not belong in the GitHub repository. Original error: ${cause?.message || 'network request failed'}.`;
   }
   async function buildApi(path, options = {}) {
+    if (!API_BASE) throw new Error(buildBridgeConnectionMessage(new Error('No build API configured')));
     let response;
     try {
       response = await fetch(`${API_BASE}${path}`, options);
@@ -1233,6 +1235,7 @@ include(":app")` },
     button.setAttribute('aria-label', isBuilding ? 'Stop build' : 'Build Debug APK');
   }
   async function downloadArtifact(runId, artifact, button) {
+    if (!API_BASE) { toastMessage(buildBridgeConnectionMessage(new Error('No build API configured'))); return; }
     const old = button.textContent;
     button.disabled = true;
     button.textContent = 'Downloading APK…';
