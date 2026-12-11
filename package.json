@@ -1,0 +1,18 @@
+{
+  "name": "android-studio-webui-vercel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android Studio Web UI hosted on Vercel with GitHub Actions build API",
+  "engines": {
+    "node": "24.x"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^2.0.2"
+  },
+  "scripts": {
+    "start": "node server/server.js"
+  }
+}
