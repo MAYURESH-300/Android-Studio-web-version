@@ -4,19 +4,21 @@
 
 Both sites use Firebase project `login-page-ea453`. The Online Premium backend is authoritative for subscription state, build usage, and purchased credits. The APK Creator frontend reads `/api/builds/status`; it does not calculate subscription entitlements locally. Build requests are checked again by the APK Creator backend through the authenticated `/api/builds/reserve` bridge before GitHub Actions is dispatched.
 
-## First-time browser pairing
+## Automatic browser pairing and session cache
 
-Firebase Authentication persistence is origin-scoped. `https://mayuresh-300.github.io` and `http://localhost:8787` do not share localStorage or Firebase's local session automatically. Pair the two origins once in the same browser profile:
+Firebase Authentication uses its supported `LOCAL` persistence to remember the signed-in user separately on each origin. This avoids saving raw ID tokens or Firebase custom tokens in a custom cookie/localStorage key. The only extra browser value persisted by this app is a random 256-bit pair ID; it is not an authentication credential.
 
-1. Open APK Creator at `http://localhost:8787` and open its account panel.
-2. Choose **Sync from APK Creator Pro**. This opens the Online Premium site in a popup with a one-time nonce and the browser-pair ID.
-3. If the Online Premium site asks for Google sign-in, sign in there. If already signed in, it hands the existing Firebase account back to APK Creator.
-4. Keep popups enabled until the handoff completes. Both sites should then show the same Firebase UID/account.
-5. After pairing, the two origins retain the shared random pair ID locally. Later login/logout events are coordinated through the Premium backend and Firebase Realtime Database signal.
+The APK Creator account panel uses the Premium website as the sign-in surface:
 
-The reverse **Sync from APK Creator Web** action on Online Premium can also initiate pairing. It uses the configured `apk-creator-web-url` in Online Premium's `index.html`; the checked-in default is the deployed Vercel origin. For local development, use the APK Creator account panel's **Sync from APK Creator Pro** action so the popup is opened from the actual `localhost:8787` origin.
+1. Clicking **Sign in with APK Creator Pro** opens the existing Premium website and its Google login panel in a new tab, with a random nonce, target origin, and 256-bit browser-pair ID.
+2. After the user signs in on Premium, its existing bridge calls the secure backend `bridge-token` endpoint. The server validates the Firebase ID token, allowed target origin, and nonce, then returns a short-lived Firebase custom token in a no-store response.
+3. The APK Creator tab accepts the response only from the expected Premium origin and only for the matching nonce, then verifies the returned Firebase UID. No custom token is written to cookies or local storage.
+4. There is no separate **Sync from APK Creator Pro** button on the APK Creator account panel; the Sign in action initiates the first handoff. If the user is already signed in on Premium, the bridge can complete without another Google login.
+5. After the two origins are paired, the backend and Realtime Database signal coordinate later login/logout changes. A background check also retries reconciliation every 20 seconds while the APK Creator page is visible.
 
-A browser profile, incognito window, different browser, or cleared site storage has a different pair ID and must be paired again. The mechanism intentionally does not claim that unrelated browser profiles share sessions.
+**Browser limitation:** `http://localhost:8787` and `https://mayuresh-300.github.io` have separate localStorage/Firebase persistence. A new browser profile, incognito window, cleared site storage, or a first-time Premium login while the APK Creator page is already open but has never been paired cannot be detected by the other origin solely through local browser storage. The first cross-origin handoff needs the Sign in click to open the Premium bridge tab. Once paired, later changes sync automatically. If the browser blocks the new tab, allow popups for the APK Creator origin and click **Sign in with APK Creator Pro** again.
+
+For local development, use `http://localhost:8787` consistently. `localhost`, `127.0.0.1`, the deployed Vercel hostname, and the Premium GitHub Pages hostname each count as a different origin and require their own pairing.
 
 ## Required backend configuration
 
@@ -48,9 +50,9 @@ Never put the shared secret, Firebase Admin service account, or GitHub token in 
 
 1. Open `https://online-premium-website-for-app.onrender.com/api/info`. It should return JSON identifying the Online Premium API.
 2. Open `https://YOUR-APK-CREATOR-ORIGIN/api/health`. It should return `ok: true` and `entitlementConfigured: true`.
-3. Sign in, complete the first-time pairing, then click **Refresh account**.
-4. The panel's subscription, credits, daily limit, and daily usage come from the authenticated `/api/builds/status` response. A failure now includes the endpoint host/path and indicates whether the request timed out or could not be reached; this helps distinguish an API outage or incorrect URL from a CORS allowlist problem.
-5. If the API is reachable but returns HTTP 503, check Firebase Admin credentials and `FIREBASE_DATABASE_URL` on the Online Premium backend. If the API returns HTTP 401, sign in again so Firebase can issue a fresh ID token. If it returns HTTP 403 during pairing, check both origin allowlists.
+3. Click **Sign in with APK Creator Pro**, complete Google sign-in on the Premium website if prompted, and wait for the automatic handoff. Use **Refresh account** only if you want to request fresh entitlement data manually.
+4. The panel's subscription, credits, daily limit, and daily usage use the authenticated same-origin APK Creator endpoint `/api/account/status`, which forwards the Firebase ID token server-to-server to Online Premium's `/api/builds/status` endpoint. This avoids browser-side CORS failures for the status request. A failure now includes the endpoint host/path and indicates whether the request timed out or could not be reached; this helps distinguish an API outage or incorrect URL from a CORS allowlist problem.
+5. If `/api/account/status` returns HTTP 502 or 504, check that the Online Premium Render service is awake and its `/api/builds/status` endpoint responds. If it returns HTTP 503, check Firebase Admin credentials and `FIREBASE_DATABASE_URL` on the Online Premium backend. If the API returns HTTP 401, sign in again so Firebase can issue a fresh ID token. If it returns HTTP 403 during pairing, check both origin allowlists.
 6. If `/api/health` says `entitlementConfigured: false`, check that `APK_CREATOR_PRO_API_URL` and the same valid `BUILD_BRIDGE_SHARED_SECRET` are set on the APK Creator backend.
 
 ## Build authorization

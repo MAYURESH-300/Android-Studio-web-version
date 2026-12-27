@@ -194,7 +194,7 @@
       <section class="account-panel">
         <header class="account-panel-header">
           <div class="account-heading-icon"><svg class="icon"><use href="#i-person"/></svg></div>
-          <div class="account-heading-copy"><h2 id="accountPanelTitle">APK Creator account</h2><p>Sign in to sync your subscription and build credits.</p></div>
+          <div class="account-heading-copy"><h2 id="accountPanelTitle">APK Creator account</h2><p>Sign in through APK Creator Pro to sync your subscription and build credits.</p></div>
           <button type="button" class="mini-icon account-close" id="accountCloseButton" aria-label="Close account panel"><svg class="icon"><use href="#i-close"/></svg></button>
         </header>
         <div class="account-panel-body">
@@ -203,17 +203,16 @@
             <div class="account-identity-copy"><strong id="accountDisplayName">Guest</strong><span id="accountEmail">Not signed in</span></div>
             <span class="account-status-pill" id="accountStatusPill">Signed out</span>
           </div>
-          <div class="account-message" id="accountMessage" role="status">Sign in with Google to load your account from Firebase.</div>
+          <div class="account-message" id="accountMessage" role="status">Open APK Creator Pro to sign in and automatically synchronize your account.</div>
           <div class="account-stats-grid">
             <div class="account-stat"><span>Subscription</span><strong id="accountPlan">Free tier</strong><small id="accountPlanDetail">No active subscription detected</small></div>
             <div class="account-stat"><span>Build credits</span><strong id="accountCredits">0</strong><small>Available extra builds</small></div>
             <div class="account-stat"><span>Daily build limit</span><strong id="accountDailyLimit">3/day</strong><small id="accountExpiry">Based on account subscription</small></div>
           </div>
           <div class="account-panel-actions">
-            <button type="button" class="account-primary-button" id="accountSignInButton">Continue with Google</button>
+            <button type="button" class="account-primary-button" id="accountSignInButton">Sign in with APK Creator Pro</button>
             <button type="button" class="account-secondary-button hidden" id="accountSignOutButton">Sign out</button>
             <button type="button" class="account-secondary-button" id="accountRefreshButton">Refresh account</button>
-            <button type="button" class="account-secondary-button" id="accountSyncProButton">Sync from APK Creator Pro</button>
           </div>
           <a class="account-premium-link" href="https://mayuresh-300.github.io/online-premium-website-for-app/" target="_blank" rel="noopener noreferrer">Manage subscription and buy build credits <span aria-hidden="true">↗</span></a>
           <p class="account-security-note">Uses the same Firebase project and account records as APK Creator Pro. Payment and credit balances are read from Firebase; this panel does not process payments.</p>
@@ -227,7 +226,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-  <script src="firebase-account.js?v=1.0"></script>
+  <script src="firebase-account.js?v=1.3"></script>
   <script src="app.js?v=2.6"></script>
 </body>
 </html>

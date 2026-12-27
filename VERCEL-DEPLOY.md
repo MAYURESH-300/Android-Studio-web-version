@@ -39,7 +39,7 @@ Never put `GITHUB_TOKEN_1` in `index.html`, `app.js`, or any client-side environ
 
 ## 4. Test
 
-Open `https://YOUR-PROJECT.vercel.app/api/health`. It should return JSON with `ok: true` and `entitlementConfigured: true`. Sign in with the same Firebase account you use on APK Creator Pro, use the account panel's **Sync from APK Creator Pro** handoff if necessary, and confirm the server-derived daily quota and credits load before starting a build. A successful health response alone does not prove Firebase Admin, GitHub permissions, or payment configuration is valid.
+Open `https://YOUR-PROJECT.vercel.app/api/health`. It should return JSON with `ok: true` and `entitlementConfigured: true`. Open the account panel and click **Sign in with APK Creator Pro**. It opens the Premium website and its Google login panel; after sign-in, the secure handoff automatically signs in this tab. Confirm the server-derived daily quota and credits load before starting a build. A successful health response alone does not prove Firebase Admin, GitHub permissions, or payment configuration is valid.
 
 Check that the GitHub repository really has `.github/workflows/build_apk.yml` on its default branch and that the workflow supports `workflow_dispatch`. This backend dispatches the existing workflow with a temporary branch as its `ref`. Keep the workflow's ZIP checkout/extraction steps compatible with `workspace/project.zip`.
 

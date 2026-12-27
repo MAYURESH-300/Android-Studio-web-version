@@ -23,6 +23,9 @@
   const pendingBridge = params.get('apkAuthBridge') === '1' && /^[a-f0-9]{64}$/i.test(bridgeNonce) && bridgeTargetOrigin;
   const bridgeSyncId = params.get('apkAuthBridgeSyncId') || '';
   const BROWSER_SYNC_ID_KEY = 'apkcreator.browser-sync-id.v1';
+  const BRIDGE_WINDOW_NAME = 'apkCreatorProAuthBridge';
+  const AUTO_SYNC_INTERVAL_MS = 20000;
+
   function validSyncId(value) { return /^[a-f0-9]{64}$/i.test(String(value || '')); }
   function saveBrowserSyncId(value) {
     if (!validSyncId(value)) return false;
@@ -47,7 +50,7 @@
   let policy = null, statusError = null, subscription = null, credits = null;
   let subscriptionError = null, creditsError = null, dailyUsageError = null;
   let loadGeneration = 0, refreshInFlight = false, refreshQueued = false, bridgeFinished = false;
-  let pendingExplicitLogin = false, authStateGeneration = 0;
+  let authStateGeneration = 0;
   let pairReconcilePromise = null, pairReconcileUid = '';
   let dayKey = utcDayKey();
   let lastSignalRevision = '';
@@ -98,7 +101,6 @@
     $('accountStatusPill').classList.toggle('is-signed-in', signedIn);
     $('accountSignInButton').classList.toggle('hidden', signedIn);
     $('accountSignOutButton').classList.toggle('hidden', !signedIn);
-    if ($('accountSyncProButton')) $('accountSyncProButton').classList.toggle('hidden', signedIn);
     $('accountRefreshButton').disabled = !signedIn;
     if (!signedIn) {
       $('accountPlan').textContent = 'Sign in required';
@@ -224,7 +226,16 @@
     refreshInFlight = true;
     const uid = user.uid;
     try {
-      const result = await proApi('/api/builds/status', { method: 'GET' });
+      // Read entitlement status through the APK Creator backend (same origin).
+      // This avoids browser CORS failures when Online Premium is hosted on another origin.
+      const idToken = await currentUserToken();
+      const response = await fetch('/api/account/status', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}`, Accept: 'application/json' },
+        cache: 'no-store'
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || result.error || `Account status request failed (HTTP ${response.status}).`);
       if (!user || user.uid !== uid) return;
       if (!result.success || !result.account) throw new Error('The entitlement API returned no account policy.');
       policy = result.account;
@@ -293,27 +304,24 @@
     $('genericPopover')?.classList.add('hidden');
     $('accountOverlay')?.classList.remove('hidden');
     render();
-    if (!window.apkFirebaseReady) setMessage('Firebase is not initialized. Check the network and Firebase Web configuration.', true);
-    else if (!user) setMessage('Sign in with Google, or synchronize the account from APK Creator Pro.');
-  }
-  async function signIn() {
-    if (!auth) { setMessage('Firebase is unavailable. Check your internet connection and reload.', true); return; }
-    setMessage('Opening Google account selection…');
-    try {
-      const provider = new firebase.auth.GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      pendingExplicitLogin = true;
-      await auth.signInWithPopup(provider);
-    } catch (error) {
-      pendingExplicitLogin = false;
-      console.error('Firebase Google sign-in failed:', error);
-      const msg = error?.code === 'auth/unauthorized-domain'
-        ? 'This domain is not authorized. Add its hostname in Firebase Console → Authentication → Settings → Authorized domains.'
-        : error?.code === 'auth/popup-blocked'
-          ? 'Google sign-in popup was blocked. Allow popups for this website and retry.'
-          : (error.message || 'Google sign-in failed. Please try again.');
-      setMessage(msg, true);
+    if (!window.apkFirebaseReady) {
+      setMessage('Firebase is not initialized. Check the network and Firebase Web configuration.', true);
+      return;
     }
+    if (!user) {
+      setMessage('Select Sign in to open APK Creator Pro. After you sign in there, this site will synchronize automatically.');
+    }
+  }
+  function signIn() {
+    if (!auth) {
+      setMessage('Firebase is unavailable. Check your internet connection and reload.', true);
+      return;
+    }
+    setMessage('Opening APK Creator Pro sign-in…');
+    // The Premium page owns the Google login panel and authoritative account data.
+    // The secure bridge returns a short-lived custom-token response through postMessage;
+    // no authentication token is placed in the URL, cookies, or localStorage.
+    startProSync({ automatic: true });
   }
   async function signOut() {
     if (!auth || !user) return;
@@ -355,33 +363,67 @@
     const bytes = new Uint8Array(32); crypto.getRandomValues(bytes);
     return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
   }
-  function startProSync() {
+  function startProSync(options = {}) {
+    const automatic = !!options.automatic;
     let proUrl;
-    try { proUrl = new URL(PREMIUM_URL); } catch (_) { setMessage('APK Creator Pro URL is invalid.', true); return; }
+    try { proUrl = new URL(PREMIUM_URL); } catch (_) { setMessage('APK Creator Pro URL is invalid.', true); return false; }
     const nonce = makeNonce();
     const syncId = getBrowserSyncId();
     proUrl.searchParams.set('apkAuthBridge', '1');
     proUrl.searchParams.set('apkAuthBridgeNonce', nonce);
     proUrl.searchParams.set('apkAuthBridgeTarget', location.origin);
     proUrl.searchParams.set('apkAuthBridgeSyncId', syncId);
-    let popup = null, timeout = null;
+    let popup = options.popup || null, timeout = null;
     const cleanup = () => { window.removeEventListener('message', onMessage); if (timeout) clearTimeout(timeout); };
     const onMessage = async event => {
       if (!popup || event.source !== popup || event.origin !== proUrl.origin) return;
       const data = event.data || {};
-      if (data.type !== 'apkcreator-auth-bridge' || data.nonce !== nonce || typeof data.customToken !== 'string') return;
+      if (data.type !== 'apkcreator-auth-bridge' || data.nonce !== nonce || typeof data.customToken !== 'string' || typeof data.uid !== 'string') return;
       cleanup();
       try {
+        const activeUser = auth && auth.currentUser;
+        if (activeUser && activeUser.uid === data.uid) {
+          // The same account is already authenticated here. Do not sign it in again;
+          // the bridge has now paired both sites under the same browser sync ID.
+          window.apkAuthPairSyncReady = true;
+          window.apkAuthPairSyncError = '';
+          setMessage('Automatic account sync is active for this browser.');
+          await refreshPolicy();
+          return;
+        }
+        if (activeUser && activeUser.uid !== data.uid) {
+          throw new Error('The other website returned a different account. No account was switched; use the same Google account on both sites.');
+        }
         const result = await auth.signInWithCustomToken(data.customToken);
-        if (!result.user || result.user.uid !== data.uid) { await auth.signOut(); throw new Error('The account ID did not match the secure handoff.'); }
+        if (!result.user || result.user.uid !== data.uid) {
+          await auth.signOut();
+          throw new Error('The account ID did not match the secure handoff.');
+        }
         setMessage('Signed in using the same Firebase account as APK Creator Pro.');
       } catch (error) { setMessage(`Could not synchronize the account: ${error.message || error}`, true); }
     };
     window.addEventListener('message', onMessage);
-    popup = window.open(proUrl.toString(), 'apkCreatorProAuthBridge', 'popup,width=520,height=680');
-    if (!popup) { cleanup(); setMessage('The sign-in popup was blocked. Allow popups and try again.', true); return; }
-    setMessage('Waiting for APK Creator Pro to securely confirm the account…');
-    timeout = window.setTimeout(() => { cleanup(); setMessage('Account synchronization timed out. Ensure the Pro backend allows this website origin and try again.', true); }, 120000);
+    if (!popup) {
+      popup = window.open(proUrl.toString(), BRIDGE_WINDOW_NAME);
+    } else {
+      try { popup.location.replace(proUrl.toString()); }
+      catch (_) { popup = window.open(proUrl.toString(), BRIDGE_WINDOW_NAME); }
+    }
+    if (!popup) {
+      cleanup();
+      setMessage(automatic
+        ? 'The browser blocked the APK Creator Pro tab. Allow popups for this site and click Sign in again.'
+        : 'The browser blocked APK Creator Pro. Allow popups for this site and try again.', true);
+      return false;
+    }
+    setMessage(automatic
+      ? 'APK Creator Pro is open in another tab. Sign in there; this account will synchronize automatically.'
+      : 'Waiting for APK Creator Pro to securely confirm the account…');
+    timeout = window.setTimeout(() => {
+      cleanup();
+      setMessage('Account synchronization timed out. Check that APK Creator Pro is available and both website origins are allowed by the authentication backend.', true);
+    }, 120000);
+    return true;
   }
   async function completePendingBridge(currentUser) {
     if (!pendingBridge || bridgeFinished || !window.opener || !currentUser) return;
@@ -442,7 +484,6 @@
     $('accountSignInButton')?.addEventListener('click', signIn);
     $('accountSignOutButton')?.addEventListener('click', signOut);
     $('accountRefreshButton')?.addEventListener('click', refresh);
-    $('accountSyncProButton')?.addEventListener('click', startProSync);
     window.openFirebaseAccountPanel = showPanel;
     if (!window.firebase || !firebase.apps) { setMessage('Firebase SDK could not load. Check network access to gstatic.com.', true); return; }
     try {
@@ -465,12 +506,7 @@
           window.dispatchEvent(new CustomEvent('apkcreator-auth-changed', { detail: { user: { uid: currentUser.uid, email: currentUser.email, displayName: currentUser.displayName } } }));
           void (async () => {
             try {
-              if (pendingExplicitLogin) {
-                pendingExplicitLogin = false;
-                await publishSession('login', currentUser);
-              } else {
-                await reconcileAuthenticatedSession(currentUser);
-              }
+              await reconcileAuthenticatedSession(currentUser);
               await completePendingBridge(currentUser);
               if (generation === authStateGeneration && auth.currentUser && auth.currentUser.uid === currentUser.uid) {
                 window.apkAuthPairSyncReady = true;
@@ -491,10 +527,9 @@
         } else {
           loadGeneration++; stopListeners(); policy = null; statusError = null; subscription = null; credits = null;
           subscriptionError = null; creditsError = null; dailyUsageError = null;
-          pendingExplicitLogin = false;
           window.apkAuthPairSyncError = '';
           window.apkBuildEntitlement = { ready: false, canBuild: false, reason: 'Please sign in to build an APK.', uid: null };
-          render(); setMessage('Sign in with Google to load your subscription and build credits.');
+          render(); setMessage('Select Sign in to open APK Creator Pro and load your subscription and build credits.');
           window.dispatchEvent(new CustomEvent('apkcreator-auth-changed', { detail: { user: null } }));
           if (pendingBridge && window.opener) showPanel();
         }
@@ -506,6 +541,19 @@
     const nextDay = utcDayKey();
     if (user && nextDay !== dayKey) attachAccountListeners(user);
     else if (user) void refreshPolicy();
+    else if (auth) void resumePairedSessionIfNeeded();
   });
+  // Reconcile in the background. Firebase's LOCAL persistence caches this site's
+  // own login; the 256-bit browser pair ID is the only additional local value saved.
+  // Never write Firebase ID tokens or custom tokens to cookies/localStorage.
+  window.setInterval(() => {
+    if (document.visibilityState === 'hidden' || !auth) return;
+    if (user && auth.currentUser && user.uid === auth.currentUser.uid) {
+      void reconcileAuthenticatedSession(user).catch(error => console.warn('Background auth reconciliation failed:', error.message || error));
+      void refreshPolicy();
+    } else if (!auth.currentUser) {
+      void resumePairedSessionIfNeeded();
+    }
+  }, AUTO_SYNC_INTERVAL_MS);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

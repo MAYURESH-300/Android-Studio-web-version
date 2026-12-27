@@ -43,9 +43,30 @@ const uploads = multer({ storage: multer.memoryStorage(), limits: { fileSize: MA
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 const allowedOrigins = (process.env.WEB_ORIGIN || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8787,http://127.0.0.1:8787')).split(',').map(value => value.trim().replace(/\/$/, '')).filter(Boolean);
+function isSameOriginRequest(req, origin) {
+  if (!origin) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    // Vercel and other reverse proxies may supply the public host/protocol in
+    // forwarded headers. Fall back to the direct Host header for local hosting.
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const requestHost = forwardedHost || String(req.headers.host || '').trim();
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const requestProto = forwardedProto || (req.socket.encrypted ? 'https' : 'http');
+    return Boolean(requestHost && parsedOrigin.host.toLowerCase() === requestHost.toLowerCase()
+      && parsedOrigin.protocol.replace(':', '').toLowerCase() === requestProto.toLowerCase());
+  } catch (_) {
+    return false;
+  }
+}
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (origin && (!allowedOrigins.length || !allowedOrigins.includes(origin))) return res.status(403).json({ error: 'Origin is not allowed. Set WEB_ORIGIN to the exact frontend origin.' });
+  const normalizedOrigin = origin ? String(origin).replace(/\/$/, '') : '';
+  const sameOrigin = isSameOriginRequest(req, origin);
+  const explicitlyAllowed = normalizedOrigin && allowedOrigins.includes(normalizedOrigin);
+  // Same-origin frontend -> /api requests do not need WEB_ORIGIN configured.
+  // Cross-origin requests still require an exact WEB_ORIGIN allow-list entry.
+  if (origin && !sameOrigin && !explicitlyAllowed) return res.status(403).json({ error: 'Origin is not allowed. For cross-origin hosting, set WEB_ORIGIN to the exact frontend origin.' });
   if (origin) res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Build-Access, X-Build-Server, X-Build-Request-Id');
@@ -61,7 +82,8 @@ app.use('/api', (req, res, next) => {
   // the APK Creator Pro Admin-authenticated reservation/ownership APIs below. A shared
   // website password would defeat per-user subscriptions by requiring every subscriber
   // to know an administrator secret. Keep it only as a legacy gate for other API paths.
-  const isUserScopedBuildRoute = req.path === '/build'
+  const isUserScopedBuildRoute = req.path === '/account/status'
+    || req.path === '/build'
     || /^\/build\/requests\/[A-Za-z0-9_-]{20,128}(?:\/cancel)?$/.test(req.path)
     || /^\/build\/\d+(?:\/(?:cancel|logs|artifacts\/\d+(?:\/metadata)?))?$/.test(req.path);
   if (isUserScopedBuildRoute) {
@@ -346,6 +368,43 @@ app.use('/api', (req, _res, next) => {
     }
   }
   requestConfig.run(profile || profiles[0], next);
+});
+
+// Same-origin account-status proxy. The browser sends its Firebase ID token to
+// this APK Creator backend; this server forwards it to Online Premium server-to-server
+// so the browser is not blocked by the Premium service's CORS policy.
+app.get('/api/account/status', requireFirebaseToken, async (req, res) => {
+  const token = bearerToken(req);
+  if (!PRO_API_BASE) return res.status(503).json({ success: false, message: 'APK Creator Pro API URL is not configured on the APK Creator backend.' });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(`${PRO_API_BASE}/api/builds/status`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    const payload = await response.json().catch(() => ({}));
+    res.setHeader('Cache-Control', 'no-store');
+    if (!response.ok) {
+      return res.status(response.status).json({
+        success: false,
+        message: payload.message || payload.error || `Online Premium account API returned HTTP ${response.status}.`
+      });
+    }
+    return res.status(200).json(payload);
+  } catch (error) {
+    const timeoutError = error && error.name === 'AbortError';
+    return res.status(timeoutError ? 504 : 502).json({
+      success: false,
+      message: timeoutError
+        ? 'Online Premium account API timed out. Check whether its Render service is awake.'
+        : `APK Creator could not reach Online Premium account API: ${error && error.message ? error.message : 'network error'}.`
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 });
 
 app.get('/api/health', (_req, res) => res.json({
